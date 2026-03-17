@@ -1,0 +1,412 @@
+---
+title: "Independent Analysis Part-1"
+author: "Sohana Sadique"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+# Data Source 
+
+For this assignment, I will use data from the *Trust Dynamics and Equity in Public Health Project* in Canada, 
+a national survey examining public trust in governmnet, institutions, science, and healthcare during the COVID-19 pandemic.
+
+The dataset contains responses from ~ 5,607 participants across Canada and includes variables 
+measuring trust in government, public health authorities, scientists, healthcare providers, and information 
+sources, as well as vaccination attitudes and sociodemographic characteristics. I selected this dataset 
+because it is highly relevant to public health research and aligns with my interest in understanding 
+trust and vaccine-related behaviors. For this analysis, I will focus specifically on respondents who 
+self-identified as Indigenous, allowing for a more focused exploration of predictors of vaccine trust 
+within Indigenous populations in Canada.
+
+
+# Research Question 
+
+1. Which factors predict trust in COVID-19 vaccines among Indigenous respondents in Canada?
+
+2. Can vaccine trust be accurately classified using survey variables?
+
+3. Which variables contribute most to classification accuracy?
+
+
+# Planned Analytical Steps
+
+## 1. Data Import and Inspection: 
+a. Import the dataset into R.
+b. Examine the dataset structure using functions such as str(), glimpse(), and summary().
+c. Identify the number of observations and variables.
+d. Review the codebook to understand variable definitions and response categories.
+e. Restrict the dataset to respondents who self-identify as Indigenous.
+
+## 2. Data Cleaning and Preprocessing
+a. Rename variables where necessary for clarity.
+b. Convert categorical variables to appropriate factor formats.
+c. Recode the vaccine trust variable into a trust, neutral and distrust.
+d. Evaluate missing data using summary statistics and visualization tools.
+e. Apply appropriate strategies (Impute, MICE) for handling missing values if required.
+g. Select relevant predictor variables including govt trust, science trust, and sociodemographic variables.
+
+## 3. Data Wrangling and Feature Preparation
+a. Create composite variables where appropriate (e.g., govt trust index, science trust index).
+b. Recode survey responses into interpretable categories if necessary.
+c. Standardize or scale numeric variables if required for modeling.
+d. Ensure all predictors are in appropriate formats for analysis.
+
+## 4. Exploratory Data Analysis
+a. Calculate descriptive statistics for key variables.
+b. Examine the distribution of the vaccine trust outcome variable.
+c. Generate frequency tables for categorical predictors.
+d. Create visualizations such as: bar charts, histograms, boxplots
+e. Explore relationships between predictors and the outcome variable.
+f. Examine correlations between vaccine trust and potential predictor variables
+
+## 5. Predictive Modeling (Part -2)
+a. Split the dataset into training and testing datasets.
+b. Fit a baseline Multinominal logistic regression model to predict vaccine trust.
+c. Apply machine learning methods such as (eg; Random Forest, Gradient boosting, Reguarized multonominal regression) to improve prediction.
+d. Perform cross-validation to evaluate model performance.
+e. Compare model performance using metrics such as accuracy and ROC-AUC.
+f. Identify important predictors using variable importance measures.
+
+## 6. Reporting and Documentation (Part -2)
+a. Summarize key findings from exploratory analysis.
+b. Document all analysis steps in RMarkdown.
+c. Upload scripts, documentation, and outputs to GitHub for version control.
+d. Prepare visualizations and tables to support interpretation of results.
+
+
+# Data Wrangling
+
+## Load necessary libraries
+
+```{r}
+library(tidyverse)
+library(tidymodels)
+library(tidyr)
+library(sjPlot)
+library(psych)
+library(parallel)
+library(finalfit)
+library(gtsummary)
+library(mlbench)
+library(vip)
+library(rsample)
+library(tune)
+library(recipes)
+library(yardstick)
+library(parsnip)
+library(glmnet)
+library(themis)
+library(corrr)
+library(performance)
+library(utils)
+library(dplyr)
+library(harrypotter)
+library(readxl)
+library(table1)
+```
+
+## Import the dataset
+
+```{r}
+
+data <- read_excel("TrustDynamicsData.xlsx")
+
+#glimpse(data)
+
+```
+
+## Restrict dataset to Indigenous respondents
+
+```{r}
+indigenous_data <- data %>%
+  filter(IndgStat == 1)
+
+#glimpse(indigenous_data)
+```
+## Select relevant variables for analysis
+
+For this assignment, 
+
+*Outcome:* VacTrustLevel
+
+*Trust in Government:* ProvTrus, FedTrus
+
+*Trust in science:* ScieWork, ScieHonst, ScieEthic
+
+*Sociodemographics:* Gender, Age, ResArea, Education, HHIncome, Employment, Prov2
+
+```{r}
+small_data <- indigenous_data %>%
+  select(VacTrustLevel, ProvTrus, FedTrus,
+         ScieWork, ScieHonst, ScieEthic,
+         Sex, Age, ResArea, Education, Employment, Prov2)
+
+glimpse(small_data)
+```
+### Check for missing data
+
+```{r}
+colSums(is.na(small_data))
+```
+No missing data in the selected variables, so no imputation is necessary.
+
+
+### Outcome variable - VacTrustLevel: "In general, how much do you trust COVID-19 vaccines?" (1 = Trust, 2 = Neutral, 3 = Distrust)
+
+```{r}
+
+small_data <- small_data %>%
+  mutate(
+    vaccine_trust = case_when(
+      VacTrustLevel %in% c(1,2) ~ "Trust",
+      VacTrustLevel == 3 ~ "Neutral",
+      VacTrustLevel %in% c(4,5) ~ "Distrust",
+      TRUE ~ NA_character_
+    )
+  )
+
+small_data$vaccine_trust <- factor(
+  small_data$vaccine_trust,
+  levels = c("Distrust","Neutral","Trust")
+)
+
+table(small_data$VacTrustLevel, small_data$vaccine_trust)
+prop.table(table(small_data$vaccine_trust))
+```
+*Interpretation:*  The recoding of the vaccine trust variable resulted in 3 categories: "Trust", "Neutral", and "Distrust". The majority of respondents (approximately 51%) fall into the "Trust" category, while around 20% are in the "Neutral" category, and about 29% are in the "Distrust" category. This distribution indicates that among Indigenous respondents, there is a higher level of trust in COVID-19 vaccines compared to distrust, with a significant portion remaining neutral.
+
+### Convert categorical predictors to factors
+
+```{r}
+small_data <- small_data %>%
+  mutate(
+    Sex = factor(Sex),
+    Age = factor(Age),
+    ResArea = factor(ResArea),
+    Education = factor(Education),
+    Employment = factor(Employment),
+    Prov2 = factor(Prov2)
+  )
+``` 
+
+## Recoding categorical predictors
+
+### Sex
+
+```{r}
+table(small_data$Sex)
+
+small_data <- small_data %>%
+  mutate(Sex_recode = case_when( 
+         Sex == 1 ~ "Male",
+         Sex == 2 ~ "Female", 
+         Sex == 99 ~ "Prefer not to answer",
+         TRUE ~ NA_character_))
+
+table(small_data$Sex_recode, small_data$Sex)
+
+```
+
+
+### Age 
+
+```{r}
+table (small_data$Age)
+
+small_data <- small_data %>%
+  mutate(Age_recode = case_when(
+    Age == 1 ~ "18-24",
+    Age == 2 ~ "25-34",
+    Age == 3 ~ "35-44",
+    Age == 4 ~ "45-54",
+    Age == 5 ~ "55-64",
+    Age == 6 ~ ">=65",
+    TRUE ~ NA_character_
+  ))
+
+table(small_data$Age_recode, small_data$Age)
+```
+### ResArea
+
+```{r}
+table(small_data$ResArea)
+
+small_data <- small_data %>%
+  mutate(ResArea_recode = case_when(
+    ResArea == 1 ~ "Rural",
+    ResArea == 2 ~ "Suburban",
+    ResArea == 3 ~ "Urban",
+    ResArea == 99 ~ "Prefer not to answer",
+    TRUE ~ NA_character_
+  ))
+
+table(small_data$ResArea_recode, small_data$ResArea)
+```
+### Education
+
+```{r}
+table(small_data$Education)
+
+small_data <- small_data %>%
+  mutate(Education_recode = case_when(
+    Education == 1 ~ "Less than High School",
+    Education == 2 ~ "High School",
+    Education == 3 ~ "Trade school",
+    Education == 4 ~ "College/University Degress",
+    Education == 97 ~ "Less than High School",
+    Education == 99 ~ "Prefer not to answer",
+    TRUE ~ NA_character_
+  ))
+
+table(small_data$Education_recode, small_data$Education)
+
+
+```
+### Employment
+
+```{r}
+table(small_data$Employment)
+
+small_data <- small_data %>%
+  mutate(
+    Employment_recode = case_when(
+      Employment %in% c(1, 2) ~ "Employed",
+      Employment == 3 ~ "Self-employed",
+      Employment %in% c(4, 5) ~ "Unemployed",
+      Employment %in% c(6, 7) ~ "Student",
+      Employment %in% c(8, 9, 10, 96) ~ "Other",
+      Employment == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    )
+  )
+
+table(small_data$Employment_recode, small_data$Employment)
+```
+
+### Province
+
+```{r}
+table(small_data$Prov2)
+
+small_data <- small_data %>%
+  mutate(Prov2_recode = case_when(
+    Prov2 == 1 ~ "British Columbia",
+    Prov2 == 2 ~ "Alberta",
+    Prov2 == 3 ~ "Prairies",
+    Prov2 == 4 ~ "Ontario",
+    Prov2 == 5 ~ "Quebec",
+    Prov2 == 6 ~ "Atlantic Canada",
+    Prov2 == 7 ~ "Northwest Territories",
+    Prov2 == 8 ~ "Yukon",
+    Prov2 == 9 ~ "Nunavut",
+    TRUE ~ NA_character_
+  ))
+
+table(small_data$Prov2_recode, small_data$Prov2)
+```
+
+
+## Composite variable 
+
+### Creating a composite variable for government trust by averaging the provincial and federal trust items
+
+```{r}
+
+
+small_data <- small_data %>%
+  mutate(
+    govt_trust_raw = rowMeans(select(., ProvTrus, FedTrus), na.rm = TRUE),
+    govt_trust = 6 - govt_trust_raw
+  )
+```
+
+
+*Interpretation:*  The composite variable for government trust was created by averaging the provincial and federal trust items, resulting in a raw score where higher values indicate lower trust. To make the interpretation more intuitive, the scores were reversed by subtracting the raw score from 6, so that higher values now indicate greater trust in government. 
+
+
+```{r}
+ggplot(small_data, aes(x = vaccine_trust, y = govt_trust)) +
+  geom_boxplot() +
+  labs(
+    title = "Government Trust across Vaccine Trust Categories",
+    x = "Vaccine Trust",
+    y = "Government Trust Score"
+  )
+```
+
+*Interpretation:* The boxplot illustrates the distribution of government trust scores across the three vaccine trust categories (Distrust, Neutral, Trust). It appears that respondents in the "Trust" category generally have higher government trust scores compared to those in the "Neutral" and "Distrust" categories. 
+
+
+```{r}
+
+alpha(
+  small_data %>%
+    select(ProvTrus, FedTrus),
+  check.keys = TRUE
+)
+```
+
+
+*Interpretation:* The Cronbach’s alpha value of 0.85 indicates good internal consistency between the provincial and federal trust items, suggesting that they reliably measure a common underlying construct of government trust. This supports the decision to create a composite index by averaging these two items, as they are sufficiently correlated and contribute to a cohesive measure of institutional trust in government.
+
+
+### Creating a composite variable for science trust by averaging the three science trust items 
+
+```{r}
+small_data <- small_data %>%
+  mutate(
+    science_trust = rowMeans(
+      select(., ScieWork, ScieHonst, ScieEthic),
+      na.rm = TRUE
+    )
+  )
+```
+
+
+*Interpretaion:* The composite variable for science trust was created by averaging the three science trust items (ScieWork, ScieHonst, ScieEthic). This approach assumes that these items are measuring a common underlying construct of trust in science. The resulting science_trust variable provides a single score that reflects overall trust in science based on the respondents' perceptions of scientists' work, honesty, and ethics.
+
+```{r}
+ggplot(small_data,
+       aes(x = vaccine_trust,
+           y = science_trust)) +
+  geom_boxplot() +
+  labs(
+        title = "Science Trust across Vaccine Trust Categories",
+    x = "Vaccine Trust",
+    y = "Science Trust Index"
+  )
+```
+
+*Interpretation:* The boxplot illustrates the distribution of science trust scores across the three vaccine trust categories (Distrust, Neutral, Trust). It appears that respondents in the "Trust" category generally have higher science trust scores compared to those in the "Neutral" and "Distrust" categories.
+
+
+```{r}
+
+alpha(
+  small_data %>%
+    select(ScieWork, ScieHonst, ScieEthic),
+  check.keys = TRUE
+)
+```
+
+
+*Interpretation:* The Cronbach’s alpha value of 0.93 indicates excellent internal consistency among the three science trust items, suggesting that they reliably measure a common underlying construct of trust in science. This supports the decision to create a composite index by averaging these three items, as they are highly correlated and contribute to a cohesive measure of trust in science.
+
+## Table 1: Descriptive statistics by vaccine trust category
+
+```{r}
+table1(~ Sex_recode + Age_recode + ResArea_recode + 
+         Education_recode + Employment_recode + Prov2_recode +
+         govt_trust + science_trust
+       | vaccine_trust,
+       data = small_data)
+```
+
+
+*Interpretation:* The table provides descriptive statistics for the selected sociodemographic variables and the composite trust indices (government trust and science trust) stratified by vaccine trust categories (Distrust, Neutral, Trust). The sample was predominantly female (63.1%), with similar gender distributions across vaccine trust groups.Age differences were modest, although older respondents (≥65 years) were more likely to report vaccine trust (17.3%) compared to those who distrusted vaccines (12.7%). Respondents with college or university education were more likely to report vaccine trust (62.2%) compared to those with vaccine distrust (48.5%). Urban residents were more represented among those who trusted vaccines (45.2%), while rural residents were more common among those who distrusted vaccines (33.3% vs. 22.5%). Employment was also associated with vaccine trust, with a higher proportion of employed individuals in the trust group (56.7%) compared to the distrust group (48.5%).
+
+Higher vaccine trust was associated with higher levels of both government and science trust. Mean government trust increased from 1.90 among those who distrusted vaccines to 3.68 among those who trusted vaccines. Similarly, science trust increased from 2.67 to 4.01 across these groups.
+
+
+
+
