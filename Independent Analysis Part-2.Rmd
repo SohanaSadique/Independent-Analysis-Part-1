@@ -1,0 +1,1014 @@
+---
+title: "Independent analysis Part 2"
+author: "Sohana Sadique"
+date: "`r Sys.Date()`"
+output: word_document
+---
+
+
+
+# Data Source 
+
+For this assignment, I will use data from the *Trust Dynamics and Equity in Public Health Project* in Canada, a national survey examining public trust in government, institutions, science, and healthcare during the COVID-19 pandemic.
+
+The dataset contains responses from ~ 5,607 participants across Canada and includes variables  measuring trust in government, public health authorities, scientists, healthcare providers, and information sources, as well as vaccination attitudes and sociodemographic characteristics. I selected this dataset because it is highly relevant to public health research and aligns with my interest in understanding trust and vaccine-related behaviors.
+
+
+# Research Question 
+
+1. Which factors predict trust in COVID-19 vaccines in Canada?
+
+2. Can vaccine trust be accurately classified using survey variables?
+
+3. Which variables contribute most to classification accuracy?
+
+
+# 1&2. Data Wrangling, Preprocessing and Handling missing data
+
+## Load necessary libraries
+
+```{r}
+library(tidyverse)
+library(tidymodels)
+library(tidyr)
+library(sjPlot)
+library(psych)
+library(parallel)
+library(finalfit)
+library(gtsummary)
+library(mlbench)
+library(vip)
+library(rsample)
+library(tune)
+library(recipes)
+library(yardstick)
+library(parsnip)
+library(glmnet)
+library(themis)
+library(corrr)
+library(performance)
+library(utils)
+library(dplyr)
+library(harrypotter)
+library(readxl)
+library(table1)
+library(knitr)
+```
+
+## Import the dataset
+
+```{r}
+
+data <- read_excel("TrustDynamicsData.xlsx")
+
+#glimpse(data)
+
+```
+
+The data contains 5,607 observations and 249 variables. The variables include measures of trust in various institutions and information sources, sociodemographic characteristics, and attitudes towards COVID-19 vaccines.
+
+## Select relevant variables for analysis
+
+For this assignment, 
+
+*Outcome:* VacTrustLevel
+
+**Trust in Government:** ProvTrus, FedTrus
+**Trust in PHAs:** PHAManag
+**Trust in science:** ScieHonst
+**Trust in MCPs:** TrusDocDur
+**Trust in information sources:** FedWebUse, ProvWebUse, PrintNewsInfoTrus, PHAInfoTrus, TelInfoTrus, HCareInfoTrus, SMPlatInfoTrus, ReligInfoTrus
+**Sociodemographics:** Sex, Age, ResArea, Education, HHIncome, Employment, Prov2, 
+                       Spiritual, MaritalStatus, LivCan, IndgStat, 
+
+```{r}
+small_data <- data %>%
+  select(VacTrustLevel, ProvTrus, FedTrus,
+         PHAManag, 
+         ScieHonst,
+         TrusDocDur, 
+         FedWebUse, ProvWebUse, PrintNewsInfoTrus, PHAInfoTrus, 
+         TelInfoTrus, HCareInfoTrus, SMPlatInfoTrus,
+         ReligInfoTrus,
+         Sex, Age, ResArea, Education, HHIncome, Employment, Prov2, 
+         Spiritual, MaritalStatus, LivCan, IndgStat)
+         
+
+glimpse(small_data)
+```
+
+### Check for missing data
+
+```{r}
+colSums(is.na(small_data))
+```
+No missing data in the selected variables, so no imputation is necessary.
+
+
+### Outcome variable - VacTrustLevel: "In general, how much do you trust COVID-19 vaccines?" (1 = Trust, 2 = Neutral, 3 = Distrust)
+
+```{r}
+
+small_data <- small_data %>%
+  mutate(
+    vaccine_trust = factor(case_when(
+      VacTrustLevel %in% c(1,2) ~ "Trust",
+      VacTrustLevel == 3 ~ "Neutral",
+      VacTrustLevel %in% c(4,5) ~ "Distrust",
+      TRUE ~ NA_character_
+    ))
+  )
+
+
+table(small_data$VacTrustLevel, small_data$vaccine_trust)
+small_data$VacTrustLevel <- NULL
+
+
+
+prop.table(table(small_data$vaccine_trust))
+
+```
+*Interpretation:*  The recoding of the vaccine trust variable resulted in 3 categories: "Trust", "Neutral", and "Distrust". The majority of respondents (approximately 62%) fall into the "Trust" category, while around 17% are in the "Neutral" category, and about 20% are in the "Distrust" category. This distribution indicates that among the respondents, there is a higher level of trust in COVID-19 vaccines compared to distrust.
+
+### Convert categorical predictors to factors
+
+```{r}
+small_data <- small_data %>% 
+  mutate(across(c(Sex, Age, ResArea, Education, HHIncome, 
+                  Employment, Prov2, Spiritual, MaritalStatus, LivCan, IndgStat), 
+                  as.factor))
+
+``` 
+
+## Recoding categorical predictors
+
+
+### ProvTrus- Trust in provincial government
+
+```{r}
+table(small_data$ProvTrus)
+
+small_data <- small_data %>%
+  mutate(
+    prov_govt_trust = factor(case_when(
+      ProvTrus %in% c(1,2) ~ "Trust",
+      ProvTrus == 3 ~ "Neutral",
+      ProvTrus %in% c(4,5) ~ "Distrust",
+      ProvTrus == 6 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$prov_govt_trust, small_data$ProvTrus)
+
+small_data$ProvTrus <- NULL
+
+```
+
+### FedTrus - Trust in federal government
+
+```{r}
+table(small_data$FedTrus)
+
+small_data <- small_data %>%
+  mutate(
+    fed_govt_trust = factor(case_when(
+      FedTrus %in% c(1,2) ~ "Trust",
+      FedTrus == 3 ~ "Neutral",
+      FedTrus %in% c(4,5) ~ "Distrust",
+      FedTrus == 6 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$fed_govt_trust, small_data$FedTrus)
+
+small_data$FedTrus <- NULL
+
+``` 
+
+### PHAManag - Trust in public health authorities
+
+```{r}
+table(small_data$PHAManag)
+
+small_data <- small_data %>%
+  mutate(
+    pha_trust = factor(case_when(
+      PHAManag %in% c(1,2) ~ "Trust",
+      PHAManag == 3 ~ "Neutral",
+      PHAManag %in% c(4,5) ~ "Distrust",
+      PHAManag == 6 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$pha_trust, small_data$PHAManag)
+
+small_data$PHAManag <- NULL
+```
+
+
+### ScieHonst - Trust in science
+
+```{r}
+table(small_data$ScieHonst)
+
+small_data <- small_data %>%
+  mutate(
+    science_trust = factor(case_when(
+      ScieHonst %in% c(1,2) ~ "Distrust",
+      ScieHonst == 3 ~ "Neutral",
+      ScieHonst %in% c(4,5) ~ "Trust",
+      ScieHonst == 6 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$science_trust, small_data$ScieHonst)
+
+small_data$ScieHonst <- NULL
+
+``` 
+
+### TrusDocDur - Trust in medical care providers
+
+```{r}
+table(small_data$TrusDocDur)
+
+small_data <- small_data %>%
+  mutate(
+    mcp_trust = factor(case_when(
+      TrusDocDur %in% c(1,2) ~ "Trust",
+      TrusDocDur == 3 ~ "Neutral",
+      TrusDocDur %in% c(4,5) ~ "Distrust",
+      TrusDocDur == 6 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$mcp_trust, small_data$TrusDocDur)
+
+small_data$TrusDocDur <- NULL
+
+```
+
+
+### FedWebUse - Trust in federal government websites for COVID-19 information
+
+```{r}
+table(small_data$FedWebUse)
+
+small_data <- small_data %>%
+  mutate(
+    fed_web_trust = factor(case_when(
+      FedWebUse %in% c(1,2) ~ "Trust",
+      FedWebUse == 3 ~ "Neutral",
+      FedWebUse %in% c(4,5) ~ "Distrust",
+      FedWebUse == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$fed_web_trust, small_data$FedWebUse)
+
+small_data$FedWebUse <- NULL
+
+```
+
+### ProvWebUse - Trust in provincial government websites for COVID-19 information
+
+```{r}
+table(small_data$ProvWebUse)
+
+small_data <- small_data %>%
+  mutate(
+    prov_web_trust = factor(case_when(
+      ProvWebUse %in% c(1,2) ~ "Trust",
+      ProvWebUse == 3 ~ "Neutral",
+      ProvWebUse %in% c(4,5) ~ "Distrust",
+      ProvWebUse == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$prov_web_trust, small_data$ProvWebUse)
+
+small_data$ProvWebUse <- NULL
+
+```
+
+### PrintNewsInfoTrus - Trust in printed news sources for COVID-19 information
+
+```{r}
+table(small_data$PrintNewsInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    print_news_trust = factor(case_when(
+      PrintNewsInfoTrus %in% c(1,2) ~ "Trust",
+      PrintNewsInfoTrus == 3 ~ "Neutral",
+      PrintNewsInfoTrus %in% c(4,5) ~ "Distrust",
+      PrintNewsInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$print_news_trust, small_data$PrintNewsInfoTrus)
+
+small_data$PrintNewsInfoTrus <- NULL
+
+```
+
+### PHAInfoTrus - Trust in public health authorities for COVID-19 information
+
+```{r}
+table(small_data$PHAInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    pha_info_trust = factor(case_when(
+      PHAInfoTrus %in% c(1,2) ~ "Trust",
+      PHAInfoTrus == 3 ~ "Neutral",
+      PHAInfoTrus %in% c(4,5) ~ "Distrust",
+      PHAInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$pha_info_trust, small_data$PHAInfoTrus)
+
+small_data$PHAInfoTrus <- NULL
+
+```
+
+### TelInfoTrus - Trust in television news for COVID-19 information
+
+```{r}
+table(small_data$TelInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    tel_info_trust = factor(case_when(
+      TelInfoTrus %in% c(1,2) ~ "Trust",
+      TelInfoTrus == 3 ~ "Neutral",
+      TelInfoTrus %in% c(4,5) ~ "Distrust",
+      TelInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$tel_info_trust, small_data$TelInfoTrus)
+
+small_data$TelInfoTrus <- NULL
+
+```
+### HCareInfoTrus - Trust in healthcare providers for COVID-19 information
+
+```{r}
+table(small_data$HCareInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    hcare_info_trust = factor(case_when(
+      HCareInfoTrus %in% c(1,2) ~ "Trust",
+      HCareInfoTrus == 3 ~ "Neutral",
+      HCareInfoTrus %in% c(4,5) ~ "Distrust",
+      HCareInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$hcare_info_trust, small_data$HCareInfoTrus)
+
+small_data$HCareInfoTrus <- NULL
+
+```
+
+### SMPlatInfoTrus - Trust in social media platforms for COVID-19 information
+
+```{r}
+
+table(small_data$SMPlatInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    sm_info_trust = factor(case_when(
+      SMPlatInfoTrus %in% c(1,2) ~ "Trust",
+      SMPlatInfoTrus == 3 ~ "Neutral",
+      SMPlatInfoTrus %in% c(4,5) ~ "Distrust",
+      SMPlatInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$sm_info_trust, small_data$SMPlatInfoTrus)
+
+small_data$SMPlatInfoTrus <- NULL
+
+```
+### ReligInfoTrus - Trust in religious leaders for COVID-19 information
+
+```{r}
+
+table(small_data$ReligInfoTrus)
+
+small_data <- small_data %>%
+  mutate(
+    relig_info_trust = factor(case_when(
+      ReligInfoTrus %in% c(1,2) ~ "Trust",
+      ReligInfoTrus == 3 ~ "Neutral",
+      ReligInfoTrus %in% c(4,5) ~ "Distrust",
+      ReligInfoTrus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$relig_info_trust, small_data$ReligInfoTrus)
+
+small_data$ReligInfoTrus <- NULL
+
+```
+
+### Sex
+
+```{r}
+table(small_data$Sex)
+
+small_data <- small_data %>%
+  mutate(
+    Sex_recode = factor(case_when( 
+      Sex == 1 ~ "Male",
+      Sex == 2 ~ "Female", 
+      Sex == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$Sex_recode, small_data$Sex)
+
+small_data$Sex <- NULL
+
+
+```
+
+
+### Age 
+
+```{r}
+table (small_data$Age)
+
+small_data <- small_data %>%
+  mutate(
+    Age_recode = factor(case_when(
+    Age == 1 ~ "18-24",
+    Age == 2 ~ "25-34",
+    Age == 3 ~ "35-44",
+    Age == 4 ~ "45-54",
+    Age == 5 ~ "55-64",
+    Age == 6 ~ ">=65",
+    TRUE ~ NA_character_
+  ))
+)
+
+table(small_data$Age_recode, small_data$Age)
+
+small_data$Age <- NULL
+
+
+```
+
+### ResArea
+
+```{r}
+table(small_data$ResArea)
+
+small_data <- small_data %>%
+  mutate(
+    ResArea_recode = factor(case_when(
+    ResArea == 1 ~ "Rural",
+    ResArea == 2 ~ "Suburban",
+    ResArea == 3 ~ "Urban",
+    ResArea == 99 ~ "Prefer not to answer",
+    TRUE ~ NA_character_
+  ))
+  )
+
+table(small_data$ResArea_recode, small_data$ResArea)
+
+small_data$ResArea <- NULL
+
+```
+
+### Education
+
+```{r}
+table(small_data$Education)
+
+small_data <- small_data %>%
+  mutate(
+    Education_recode = factor(case_when(
+    Education == 1 ~ "Less than High School",
+    Education == 2 ~ "High School",
+    Education == 3 ~ "Trade school",
+    Education == 4 ~ "College/University Degress",
+    Education == 97 ~ "Less than High School",
+    Education == 99 ~ "Prefer not to answer",
+    TRUE ~ NA_character_
+  ))
+  )
+
+table(small_data$Education_recode, small_data$Education)
+
+small_data$Education <- NULL
+
+
+
+```
+
+### Employment
+
+```{r}
+table(small_data$Employment)
+
+small_data <- small_data %>%
+  mutate(
+    Employment_recode = factor(case_when(
+      Employment %in% c(1, 2) ~ "Employed",
+      Employment == 3 ~ "Self-employed",
+      Employment %in% c(4, 5) ~ "Unemployed",
+      Employment %in% c(6, 7) ~ "Student",
+      Employment == 8 ~ "Retired",
+      Employment %in% c(9, 10, 96) ~ "Other",
+      Employment == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$Employment_recode, small_data$Employment)
+
+small_data$Employment <- NULL
+
+```
+
+### Province
+
+```{r}
+table(small_data$Prov2)
+
+small_data <- small_data %>%
+  mutate(
+    Prov2_recode = factor(case_when(
+    Prov2 == 1 ~ "British Columbia",
+    Prov2 == 2 ~ "Alberta",
+    Prov2 == 3 ~ "Prairies",
+    Prov2 == 4 ~ "Ontario",
+    Prov2 == 5 ~ "Quebec",
+    Prov2 == 6 ~ "Atlantic Canada",
+    Prov2 == 7 ~ "Northwest Territories",
+    Prov2 == 8 ~ "Yukon",
+    Prov2 == 9 ~ "Nunavut",
+    TRUE ~ NA_character_
+  ))
+  )
+
+table(small_data$Prov2_recode, small_data$Prov2)
+
+small_data$Prov2 <- NULL
+
+```
+
+### HH Income
+
+```{r}
+table(small_data$HHIncome)
+
+small_data <- small_data %>%
+  mutate(
+    HHIncome_recode = factor(case_when(
+      HHIncome %in% c(1, 2, 3) ~ "<$35,000",
+      HHIncome %in% c(4, 5) ~ "$35,000–$59,999",
+      HHIncome %in% c(6, 7, 8) ~ "$60,000–$89,999",
+      HHIncome %in% c(9, 10) ~ "$90,000+",
+      HHIncome == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+
+table(small_data$HHIncome_recode, small_data$HHIncome)
+
+small_data$HHIncome <- NULL
+```
+### LivCan - Have been in Canada
+
+```{r}
+table(small_data$LivCan)
+
+small_data <- small_data %>%
+  mutate(
+    LivCan_recode = factor(case_when(
+      LivCan == 1 ~ "Born in Canada",
+      LivCan == 2 ~ "More than 5years in Canada",
+      LivCan == 3 ~ "Less than 5 years in Canada",
+      LivCan == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$LivCan_recode, small_data$LivCan)
+
+small_data$LivCan <- NULL
+
+```
+
+
+### IndgStat - Indigenous identity
+
+```{r}
+table(small_data$IndgStat)
+
+small_data <- small_data %>%
+  mutate(
+    IndgStat_recode = factor(case_when(
+      IndgStat == 1 ~ "Indigenous",
+      IndgStat == 2 ~ "Non-Indigenous",
+      IndgStat == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$IndgStat_recode, small_data$IndgStat)
+
+small_data$IndgStat <- NULL
+
+```
+### Spirituality
+
+```{r}
+table(small_data$Spiritual)
+
+small_data <- small_data %>%
+  mutate(
+    Spiritual_recode = factor(case_when(
+      Spiritual == 1 ~ "Yes",
+      Spiritual == 2 ~ "No",
+      Spiritual == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$Spiritual_recode, small_data$Spiritual)
+
+small_data$Spiritual <- NULL
+
+```
+
+
+### Marital Status
+
+```{r}
+table(small_data$MaritalStatus)
+
+small_data <- small_data %>%
+  mutate(
+    Marital_recode = factor(case_when(
+      MaritalStatus == 1 ~ "Single",
+      MaritalStatus == 2 ~ "Married/Common-law",
+      MaritalStatus %in% c(3, 4, 5) ~ "Previously married",
+      MaritalStatus == 99 ~ "Prefer not to answer",
+      TRUE ~ NA_character_
+    ))
+  )
+
+table(small_data$Marital_recode, small_data$MaritalStatus)
+
+small_data$MaritalStatus <- NULL
+
+```
+
+
+## Table 1: Descriptive statistics by vaccine trust category
+
+```{r}
+table1(~ . | vaccine_trust, data = small_data)
+
+```
+
+
+**Interpretation:** Among respondents who trust vaccines, a large majority also report high institutional trust, with about 79.7% trusting public health authorities, 84.8% trusting scientists, and 83.2% trusting healthcare providers. Similarly, 84.2% trust public health information and 85.8% trust healthcare information. In contrast, vaccine distrust aligns with broader institutional distrust, with 64.1% distrusting public health authorities and 72.8% distrusting the federal government. While some sociodemographic differences exist, such as higher vaccine trust among older adults (25.6% aged ≥65), urban residents (46.3%), and those with higher education (74.3%), these patterns are less pronounced compared to the strong relationship between vaccine trust and institutional trust.
+
+
+### Vaccine trust distribution
+
+```{r}
+ggplot(small_data, aes(x = vaccine_trust)) +
+  geom_bar(fill = "steelblue") +
+  labs(
+    title = "Distribution of Vaccine Trust",
+    x = "Vaccine Trust Category",
+    y = "Number of Participants"
+  )
+```
+
+**Interpretation:** The bar chart illustrates the distribution of vaccine trust among the respondents. The majority of participants (approximately 62%) fall into the "Trust" category, indicating a high level of trust in COVID-19 vaccines. Around 17% of respondents are in the "Neutral" category, while about 20% are in the "Distrust" category. 
+
+### Trust in government (Provential and Federal) and vaccine trust facet
+
+```{r}
+small_data %>%
+  pivot_longer(c(prov_govt_trust, fed_govt_trust),
+               names_to = "GovLevel",
+               values_to = "TrustLevel") %>%
+  ggplot(aes(TrustLevel)) +
+  geom_bar(aes(y = after_stat(prop), group = 1), fill = "steelblue") +
+  facet_wrap(~ GovLevel, nrow = 1,
+             labeller = labeller(GovLevel = c(
+               prov_govt_trust = "Provincial Trust",
+               fed_govt_trust  = "Federal Trust"))) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Trust Level", y = "Percentage") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+ 
+**Interpretation:** Trust in government is relatively high, with about half of respondents reporting trust in both federal and provincial governments. Distrust (~30%) is more common than neutrality (~20%) for both levels of government. The distribution of trust is similar for federal and provincial governments. 
+
+
+# 3. Machine lLearning Aprroaches to predict vaccine trust
+
+## Preparing the data split and cross validation folds
+
+```{r}
+set.seed(10)
+
+cv_split <- initial_split(small_data, 
+                          strata = vaccine_trust, 
+                          prop = 0.7)
+```
+
+
+## Create data frames for two sets:
+
+
+```{r}
+train_data <- training(cv_split)
+table(train_data$vaccine_trust)
+
+
+test_data  <- testing(cv_split)
+table(test_data$vaccine_trust)
+```
+### V folds
+
+```{r}
+
+folds <- vfold_cv(training(cv_split), v = 5, strata = vaccine_trust)
+
+```
+
+
+### Preparing the recipe for the data 
+
+
+```{r}
+
+vaccine_trust_recipe <- 
+  recipe(vaccine_trust ~ ., data = train_data) %>%
+  step_smotenc(vaccine_trust, over_ratio = 0.9) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors(), -all_outcomes()) %>%
+  step_normalize(all_numeric_predictors())
+
+
+```
+
+
+# ML approaches: 
+
+I selected logistic regression, random forest, and support vector machine (SVM) for this analysis because they are widely used classification algorithms that can handle multiclass problems effectively. Logistic regression provides a baseline model that is interpretable and can identify significant predictors of vaccine trust. Random forest is a powerful ensemble method that can capture complex interactions between variables and is robust to overfitting. SVM is effective for high-dimensional data and can find optimal decision boundaries between classes. By comparing these three methods, I can evaluate which approach best predicts vaccine trust and identify key factors contributing to classification accuracy.
+
+
+
+## Logistic regression
+
+```{r Multinom Training}
+
+multinom_model <- multinom_reg(penalty = tune(), mixture = tune(),
+                                mode = "classification",
+                                engine = "glmnet"
+                               )
+
+multinom_workflow <- workflow() %>% 
+          add_model(multinom_model) %>% 
+          add_recipe(vaccine_trust_recipe) %>% 
+          tune_grid(resamples = folds,
+                    control = control_grid(save_pred = TRUE, 
+                                            verbose = TRUE)) 
+
+collect_metrics(multinom_workflow) 
+
+show_best(multinom_workflow, metric='accuracy', n=5)  # only show the results for the best 5 models
+
+autoplot(multinom_workflow, metric = 'accuracy') 
+```
+
+Model performance was evaluated using accuracy, multiclass ROC-AUC (Hand-Till), and Brier score. Accuracy was used to evaluate the multinomial model because it provides a simple and intuitive measure of overall classification performance by reflecting the proportion of correctly classified observations across all categories. Although the outcome variable shows some class imbalance, accuracy still offers a useful general assessment of model performance.
+
+
+
+### Multinom best train model
+
+```{r}
+multinom_best_train <- 
+  multinom_workflow %>% 
+  select_best(metric = "accuracy")
+
+
+multinom_best_train
+
+```
+
+**Interpretation:** The best multinomial regression model identified through tuning has a penalty of 0.08 and a mixture of 0.26. The model achieved an accuracy of approximately 0.72. This indicates that the model correctly classifies about 72% of the observations into the correct vaccine trust categories (Trust, Neutral, Distrust). 
+
+### Random Forest
+
+```{r RF Training}
+cores <- parallel::detectCores()
+cores
+
+rf_model <- rand_forest(mtry = tune(), min_n = tune(), trees = tune()) %>% 
+              set_engine("ranger", num.threads = cores) %>% 
+              set_mode("classification")
+
+rf_workflow <- workflow() %>% 
+          add_model(rf_model) %>% 
+          add_recipe(vaccine_trust_recipe) %>% 
+          tune_grid(resamples = folds,
+                    control = control_grid(save_pred = TRUE, 
+                                            verbose = TRUE)) ## Edit for running live
+
+collect_metrics(rf_workflow) 
+
+show_best(rf_workflow, metric='accuracy', n=5)  # only show the results for the best 5 models
+
+autoplot(rf_workflow, metric = 'accuracy')
+
+```
+Since Random Forest is a classification model and the goal is to correctly assign individuals into distrust, neutral, or trust groups, accuracy offers a straightforward way to compare model performance.
+
+
+### Best RF train model
+
+```{r}
+rf_best_train <- 
+  rf_workflow %>% 
+  select_best(metric = "accuracy")
+
+rf_best_train
+
+
+```
+
+**Interpretation:** The best Random Forest train model identified through tuning has an mtry of 1, min_n of 18, and trees of 667. The model achieved an accuracy of approximately 0.74, indicating that it correctly classifies about 74% of the observations into the correct vaccine trust categories. This suggests that the Random Forest model performs better than the multinomial regression model in terms of accuracy, likely due to its ability to capture complex interactions between predictors and handle non-linear relationships in the data.
+
+### Support Vector Machine 
+
+```{r SVM Training}
+
+svm_model <- svm_rbf(cost = tune(), rbf_sigma = tune()) %>% 
+  set_mode("classification") %>%
+  set_engine("kernlab")
+
+svm_workflow <- workflow() %>% 
+          add_model(svm_model) %>% 
+          add_recipe(vaccine_trust_recipe) %>% 
+          tune_grid(resamples = folds,
+                    control = control_grid(save_pred = FALSE, 
+                                            verbose = TRUE)) ## Edit for running live
+
+collect_metrics(svm_workflow) 
+
+show_best(svm_workflow, metric='accuracy', n=5)  # only show the results for the best 5 models
+
+autoplot(svm_workflow, metric = 'accuracy') 
+```
+
+### Best SVM train model
+
+```{r}
+svm_best_train <- 
+  rf_workflow %>% 
+  select_best(metric = "accuracy")
+
+
+svm_best_train
+
+```
+**Interpretation:** The best SVM train model achieved an accuracy of approximately 0.73, indicating that it correctly classifies about 73% of the observations into the correct vaccine trust categories. This performance is slightly lower than  Random Forest models. 
+
+## Best models 
+
+### Logistic Regression
+
+```{r Multinom Final Model}
+multinom_best <- 
+  multinom_workflow %>% 
+  select_best(metric = "accuracy")
+
+multinom_final_model <- finalize_model(
+                          multinom_model,
+                          multinom_best
+                          )
+multinom_final_model
+
+final_multinom_workflow <- workflow() %>%
+                      add_recipe(vaccine_trust_recipe) %>%
+                      add_model(multinom_final_model)
+
+final_multinom_results <- final_multinom_workflow %>%
+                    last_fit(cv_split)
+
+mn_results <- final_multinom_results %>% collect_metrics()
+```
+
+### Random Forest
+
+
+```{r RF Final Model}
+rf_best <- 
+  rf_workflow %>% 
+  select_best(metric = "accuracy")
+
+rf_final_model <- finalize_model(
+                          rf_model,
+                          rf_best
+                          )
+rf_final_model
+
+final_rf_workflow <- workflow() %>%
+                      add_recipe(vaccine_trust_recipe) %>%
+                      add_model(rf_final_model)
+
+final_rf_results <- final_rf_workflow %>%
+                    last_fit(cv_split)
+
+rf_results <- final_rf_results %>% collect_metrics()
+```
+
+### Support Vector Machine
+
+```{r SVM final model}
+svm_best <- 
+  svm_workflow %>% 
+  select_best(metric = "accuracy")
+
+svm_final_model <- finalize_model(
+                          svm_model,
+                          svm_best
+                          )
+svm_final_model
+
+final_svm_workflow <- workflow() %>%
+                      add_recipe(vaccine_trust_recipe) %>%
+                      add_model(svm_final_model)
+
+final_svm_results <- final_svm_workflow %>%
+                      last_fit(cv_split)
+
+svm_results <- final_svm_results %>% collect_metrics()
+```
+
+# 4.Model Comparison
+
+## Final Results
+
+```{r}
+### Multinom Regression
+kable(mn_results)
+
+### Random Forest
+kable(rf_results)
+
+### SVM
+kable(svm_results)
+```
+
+**Interpretation:** Random Forest was selected as the best-performing model because it achieved the highest accuracy (0.783) compared to multinomial regression (0.765) and SVM (0.770), indicating superior overall classification performance. Despite slightly lower performance in ROC AUC and Brier score, its higher accuracy makes it the most effective model for correctly classifying vaccine trust categories in this analysis.
+
+### Variable importance for the final model
+
+
+```{r}
+prep <- prep(vaccine_trust_recipe)
+
+rf_final_model %>%
+  set_engine("ranger", importance = "permutation") %>%
+  fit(vaccine_trust ~ .,
+    data = juice(prep)) %>%
+  vip(geom = "point")
+
+```
+**Interpretation:** This variable importance plot shows that trust in public health authorities (PHA) is the most influential predictor in the model, clearly standing above all other variables. A second group of moderately important factors includes trust in PHA information, federal web sources, and the federal government, indicating that both institutional and information-based trust play key roles. In contrast, trust in scientists contributes moderately, while trust in medical care providers and provincial government shows relatively lower importance, suggesting they have less influence on the model’s predictions. 
+
+Sociodemographic variables were not among the most important predictors, suggesting that vaccine trust is more strongly driven by institutional and information-related trust rather than demographic characteristics. 
